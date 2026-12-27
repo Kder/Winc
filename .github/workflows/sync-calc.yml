@@ -1,0 +1,213 @@
+name: Sync Winc releases with Calc
+
+on:
+  schedule:
+    # Monday and Thursday, 08:17 in Asia/Shanghai.
+    - cron: '17 0 * * 1,4'
+  workflow_dispatch:
+  push:
+    branches: [dev]
+    paths: ['.github/workflows/sync-calc.yml']
+
+permissions:
+  contents: read
+concurrency:
+  group: winc-calc-upstream
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'Kder/Winc' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      releases: ${{ steps.pick.outputs.releases }}
+    steps:
+      - name: Select newest stable and nightly releases not yet published
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api 'repos/DEEIX-AI/Winc/releases?per_page=100' --paginate --jq '.[] | [.tag_name,.draft,.prerelease] | @tsv' > upstream.tsv
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[] | select(.draft == false) | .tag_name' > published.txt
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          published = set(Path("published.txt").read_text().splitlines())
+          candidates = {}
+          for line in Path("upstream.tsv").read_text().splitlines():
+              tag, draft, pre = line.split("\t")
+              m = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(?:-nightly\.(\d+))?", tag)
+              if not m or draft != "false" or (pre == "true") != bool(m[4]):
+                  continue
+              version = tuple(map(int, m.groups(default="0")))
+              if version[:3] < (0, 4, 0):
+                  continue  # Existing fork is based on 0.4.0.
+              channel = "nightly" if m[4] else "stable"
+              candidates[channel] = max((version, tag), candidates.get(channel, ((), "")))
+          if not candidates:
+              raise SystemExit("No compatible upstream releases found")
+          todo = []
+          for channel, (_, tag) in sorted(candidates.items()):
+              state = "already published" if "calc-"+tag in published else "build"
+              print(channel, tag, state)
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as log:
+                  print(f"- {channel}: {tag} — {state}", file=log)
+              if state == "build":
+                  todo.append({"channel":channel, "tag":tag})
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("releases="+json.dumps(todo), file=out)
+          PY
+
+  sync:
+    needs: check
+    if: needs.check.outputs.releases != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.check.outputs.releases) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: ${{ matrix.tag }}
+      TRACK: calc-${{ matrix.channel }}
+      CALC: 4e3cbd2705167f91a8b237e77184881713e73fb3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Apply the native Calc commit to the exact upstream release
+        run: |
+          set -euo pipefail
+          parent=$(git rev-parse --verify "refs/remotes/origin/$TRACK" 2>/dev/null || echo "$GITHUB_SHA")
+          if [[ "$parent" != "$GITHUB_SHA" ]]; then
+            git log -1 --format=%s "$parent" | grep -Eq '^Sync Winc v[0-9.]+(-nightly\.[0-9]+)? with native Calc$' || { echo 'Unexpected manual change on managed branch'; exit 1; }
+          fi
+          git fetch --no-tags https://github.com/DEEIX-AI/Winc.git "refs/tags/$TAG"
+          upstream=$(git rev-parse 'FETCH_HEAD^{commit}')
+          git checkout --detach "$upstream"
+          test "$(tr -d '\r\n' < VERSION)" = "${TAG#v}"
+          git cherry-pick --no-commit "$CALC"
+          # Never import upstream automation into this fork.
+          git restore --source="$parent" --staged --worktree -- .github/workflows
+          git diff --cached --check -- crates/winc-app/src
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          tree=$(git write-tree)
+          commit=$(git commit-tree "$tree" -p "$parent" -m "Sync Winc $TAG with native Calc" -m "Upstream: DEEIX-AI/Winc@$upstream" -m "Calc: $CALC")
+          git update-ref refs/heads/candidate "$commit"
+          git bundle create candidate.bundle refs/heads/candidate "^$parent"
+          echo "Prepared $commit from $upstream" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source-${{ matrix.channel }}
+          path: candidate.bundle
+          retention-days: 3
+
+  build:
+    needs: [check, sync]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.releases != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.check.outputs.releases) }}
+    runs-on: windows-2025
+    timeout-minutes: 100
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: source-${{ matrix.channel }}
+          path: ${{ runner.temp }}/source
+      - name: Check out the merge candidate
+        shell: bash
+        run: |
+          git fetch "$(cygpath -u "$RUNNER_TEMP")/source/candidate.bundle" refs/heads/candidate
+          git checkout --detach FETCH_HEAD
+          git rev-parse HEAD
+      - name: Test native arithmetic
+        run: |
+          'mod selection_calc;' | Set-Content crates/winc-app/src/app/status/calc_test.rs
+          rustc --edition=2024 --test crates/winc-app/src/app/status/calc_test.rs -o calc-test.exe
+          if ($LASTEXITCODE) { exit 1 }
+          ./calc-test.exe
+      - name: Build Winc
+        run: cargo build --locked --release --target $env:TARGET -p winc -p winc-pty
+      - name: Bundle Windows console
+        run: ./release/windows/conpty.ps1 -Destination "target/$env:TARGET/release" -Target $env:TARGET
+      - name: Package
+        run: |
+          $dir = "target/$env:TARGET/release"
+          New-Item -ItemType Directory -Path bundle/data -Force
+          foreach ($name in 'winc.exe','winc-pty.exe','conpty.dll','OpenConsole.exe') {
+            Copy-Item "$dir/$name" bundle
+          }
+          Copy-Item LICENSE,NOTICE bundle
+          Copy-Item release/windows/portable-data-readme.txt bundle/data/README.txt
+          Compress-Archive -Path bundle/* -DestinationPath Winc-Calc-win-x64.zip
+          (Get-FileHash Winc-Calc-win-x64.zip).Hash.ToLower() + '  Winc-Calc-win-x64.zip' | Set-Content -Encoding ascii SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.channel }}
+          if-no-files-found: error
+          path: |
+            Winc-Calc-win-x64.zip
+            SHA256SUMS.txt
+
+  publish:
+    needs: [check, sync, build]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.releases != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.check.outputs.releases) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ matrix.tag }}
+      TRACK: calc-${{ matrix.channel }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: source-${{ matrix.channel }}
+          path: ${{ runner.temp }}/source
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-${{ matrix.channel }}
+          path: ${{ runner.temp }}/assets
+      - name: Publish only the tested source and matching binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch "$RUNNER_TEMP/source/candidate.bundle" refs/heads/candidate
+          sha=$(git rev-parse FETCH_HEAD)
+          git diff --exit-code "$sha^" "$sha" -- .github/workflows
+          dir="$RUNNER_TEMP/assets"
+          (cd "$dir" && unzip -tq Winc-Calc-win-x64.zip && sha256sum -c SHA256SUMS.txt)
+          release="calc-$TAG"
+          if gh release view "$release" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx false; then
+            echo "Already published: $release"
+            exit 0
+          fi
+          git push origin "$sha:refs/heads/$TRACK"
+          flags=()
+          if [[ "$TRACK" == calc-nightly ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$release" --target "$sha" "${flags[@]}" \
+            --title "Winc $TAG + Calc · Windows x64" \
+            --notes "基于 https://github.com/DEEIX-AI/Winc/releases/tag/$TAG 的非官方未签名便携版。选中算式后点击左下角结果复制。请停用旧计算插件。未捆绑离线 WSL 服务端。" \
+            "$dir/Winc-Calc-win-x64.zip" "$dir/SHA256SUMS.txt"
