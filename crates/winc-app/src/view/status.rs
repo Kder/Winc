@@ -882,6 +882,21 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
         }
     }
 
+    if !combined && let Some(value) = app.selection_calculation() {
+        let label = format!("= {value}");
+        let width = frame.measure(Font::ui(size), &label) + 12.0;
+        if x + width <= left.right() {
+            let rect = Rect::new(x, bar.y, width, bar.h);
+            let item = StatusItem::Calculation;
+            if app.pointer.hover == Hover::Status(item) {
+                frame.rect_clipped(rect, RADIUS_ROW, p.hover, left);
+            }
+            ui_text_small(frame, app, x + 6.0, bar, &label, p.text, left);
+            status_hits.push((rect, item));
+            x += width + 8.0;
+        }
+    }
+
     // 消息和 Vim 模式的状态先占位，消息最多占左侧的一半；路径和键路径排在余下的宽度内。
     let half = ((left.right() - x).max(0.0)) / 2.0;
     let vim = app.vim_status();
