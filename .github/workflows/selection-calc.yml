@@ -1,0 +1,61 @@
+name: Selection Calc Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [calc-release]
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'Kder/Winc'
+    runs-on: windows-2025
+    timeout-minutes: 100
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test native arithmetic
+        run: |
+          'mod selection_calc;' | Set-Content crates/winc-app/src/app/status/calc_test.rs
+          rustc --edition=2024 --test crates/winc-app/src/app/status/calc_test.rs -o calc-test.exe
+          if ($LASTEXITCODE) { exit 1 }
+          ./calc-test.exe
+      - name: Build Winc
+        run: cargo build --locked --release --target $env:TARGET -p winc -p winc-pty
+      - name: Bundle Windows console
+        run: ./release/windows/conpty.ps1 -Destination "target/$env:TARGET/release" -Target $env:TARGET
+      - name: Package
+        run: |
+          $dir = "target/$env:TARGET/release"
+          New-Item -ItemType Directory -Path bundle/data -Force
+          foreach ($name in 'winc.exe','winc-pty.exe','conpty.dll','OpenConsole.exe') {
+            Copy-Item "$dir/$name" bundle
+          }
+          Copy-Item LICENSE,NOTICE bundle
+          Copy-Item release/windows/portable-data-readme.txt bundle/data/README.txt
+          Compress-Archive -Path bundle/* -DestinationPath Winc-Calc-win-x64.zip
+          (Get-FileHash Winc-Calc-win-x64.zip).Hash.ToLower() + '  Winc-Calc-win-x64.zip' | Set-Content -Encoding ascii SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            Winc-Calc-win-x64.zip
+            SHA256SUMS.txt
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - run: |
+          sha256sum -c SHA256SUMS.txt
+          gh release create calc-1.0.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title 'Winc Calc 1.0.0 · Windows x64' --notes 'Unofficial unsigned portable build. 选中算式，点击左下角结果复制。请禁用旧计算插件。未捆绑离线 WSL 服务端。' Winc-Calc-win-x64.zip SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
