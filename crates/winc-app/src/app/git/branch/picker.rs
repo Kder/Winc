@@ -1048,7 +1048,9 @@ impl App {
             if let Some(BranchRow::Branch { label, .. }) = row {
                 self.close_picker();
                 if let Some(dialog) = &mut self.overlays.form_dialog {
-                    dialog.fill_transfer_branch(&label);
+                    dialog.name.set_text(&label);
+                    dialog.name.set_caret(label.len(), false);
+                    dialog.error = None;
                 }
                 self.refresh_transfer_list();
             }

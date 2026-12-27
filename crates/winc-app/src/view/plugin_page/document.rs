@@ -5,7 +5,7 @@ use super::*;
 use crate::app::plugins::code::views::{Paint, Status};
 use crate::app::plugins::pages::DocumentSpec;
 
-/// 选区叠在页面图块上的不透明度。
+/// 选区和查找标记叠在页面图块上的不透明度。
 const MARK_ALPHA: f32 = 0.4;
 /// 纸张的颜色。
 const PAPER: Color = Color::hex(0xffffff);
@@ -68,8 +68,10 @@ pub(super) fn draw(
                 // 文字在图块像素里，标记用半透明色叠在上面，字形仍可辨认。
                 let color = if selected {
                     p.selection.alpha(MARK_ALPHA)
+                } else if current {
+                    p.search_current.alpha(MARK_ALPHA)
                 } else {
-                    p.search_overlay(current)
+                    p.search_match.alpha(MARK_ALPHA)
                 };
                 frame.rect_clipped(r, 0., color, clip);
             }
@@ -90,10 +92,7 @@ pub(super) fn draw(
         } else {
             t!("plugin-view-failed")
         };
-        let w = frame.measure(Font::ui(app.fonts.ui), label);
-        let x = (clip.x + (clip.w - w) * 0.5).max(clip.x + 12.).round();
-        let row = Rect::new(clip.x, clip.y + (clip.h - 24.).max(0.) * 0.42, clip.w, 24.);
-        ui_text(frame, app, x, row, label, p.text_dim, clip);
+        ui_text(frame, app, clip.x + 8., clip, label, p.text_dim, clip);
     }
     if app.preview_page() == Some(paint.doc) {
         app.preview_errors(paint.doc, id, |r, label| {

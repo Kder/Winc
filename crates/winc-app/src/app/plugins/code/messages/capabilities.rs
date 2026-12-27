@@ -331,26 +331,20 @@ pub(in crate::app::plugins::code) fn capabilities() -> Json {
                 ("canvas", "id version formats height hover label"),
                 ("heading", "id text"),
                 ("text", "id text muted spans mono tone"),
-                ("separator", "id bleed"),
-                (
-                    "button",
-                    "id text primary subtle style dismiss disabled tooltip icon compact",
-                ),
-                (
-                    "code",
-                    "id text language editable label disabled tooltip action action.id action.icon action.tooltip",
-                ),
+                ("separator", "id"),
+                ("button", "id text primary disabled tooltip icon compact"),
+                ("code", "id text language editable label disabled tooltip"),
                 ("link", "id text url"),
                 ("list", "id items ordered"),
-                ("progress", "id kind value text tone bleed"),
+                ("progress", "id value text tone"),
                 (
                     "input",
-                    "id label tooltip disabled kind multiline minLines submit placeholder value keys images",
+                    "id label tooltip disabled kind multiline submit placeholder value keys images",
                 ),
                 ("checkbox", "id label tooltip disabled value toggle"),
                 (
                     "select",
-                    "id label tooltip disabled kind options options.label options.group value compact icon opens",
+                    "id label tooltip disabled kind options value compact icon opens",
                 ),
                 (
                     "slider",
@@ -371,12 +365,9 @@ pub(in crate::app::plugins::code) fn capabilities() -> Json {
                 ),
                 (
                     "box",
-                    "id direction gap children style selected maxHeight anchor grow align activate backdrop click drop reveal open float",
+                    "id direction gap children style selected maxHeight anchor grow align activate backdrop click drop",
                 ),
-                (
-                    "tabs",
-                    "id kind titles children selected bleed loading closable",
-                ),
+                ("tabs", "id kind titles children selected"),
                 (
                     "tree",
                     "id selected items items.id items.text items.detail items.icon items.file items.mark items.count items.tooltip items.expanded items.expandable items.items",
@@ -390,7 +381,7 @@ pub(in crate::app::plugins::code) fn capabilities() -> Json {
                 ("select", "value"),
                 ("slider", "value"),
                 ("play", "value playing repeat"),
-                ("tabs", "selected close"),
+                ("tabs", "selected"),
                 ("tree", "selected expanded"),
             ]),
         ),

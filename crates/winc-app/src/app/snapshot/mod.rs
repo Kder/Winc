@@ -350,8 +350,7 @@ fn menu_commands(app: &App) -> Vec<(MenuCommand, bool)> {
                 crate::app::input::context_menu::MenuEntry::Grid(commands) => {
                     out.extend(commands.iter().map(|c| (*c, true)));
                 }
-                crate::app::input::context_menu::MenuEntry::Separator
-                | crate::app::input::context_menu::MenuEntry::Header(_) => {}
+                crate::app::input::context_menu::MenuEntry::Separator => {}
             }
         }
     }

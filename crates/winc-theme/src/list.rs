@@ -76,7 +76,7 @@ impl ThemeEntry {
 
     /// 返回以此主题为起点、显示名为 `name` 的新主题文件的内容。
     pub fn template(&self, name: &str) -> String {
-        super::custom::theme_file(name, self.base, &self.tokens, &self.palette)
+        super::custom::theme_file(name, self.base, &self.tokens)
     }
 
     /// 返回设置里显示的主题名。
@@ -149,16 +149,13 @@ impl BuiltIn {
             .unwrap_or_else(|| Self::default_for(dark))
     }
 
-    /// 外观一致时沿用内置主题的调整，最后应用文件中明确指定的颜色。
+    /// 从给定的基本颜色生成配色，再应用此主题的调整。
     pub(super) fn build(&self, tokens: Tokens) -> Palette {
-        let mut palette = Palette::build(tokens);
-        if tokens.dark == self.tokens.dark
-            && let Some(adjust) = self.adjust
-        {
-            palette = adjust(palette);
+        let palette = Palette::build(tokens);
+        match self.adjust {
+            Some(adjust) => adjust(palette),
+            None => palette,
         }
-        tokens.overrides.apply(&mut palette);
-        palette
     }
 }
 

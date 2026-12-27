@@ -219,7 +219,6 @@ impl SettingsPage {
                 if cfg!(any(windows, target_os = "macos")) {
                     interface.push(S::SmoothScrolling);
                 }
-                interface.push(S::MouseWheelSpeed);
                 if !cfg!(target_os = "macos") {
                     interface.push(S::SystemTitleBar);
                 }
@@ -716,8 +715,7 @@ impl Setting {
             S::Zoom | S::StatusBar | S::Animations | S::SmoothScrolling | S::SystemTitleBar => {
                 SettingsPage::Appearance
             }
-            S::MouseWheelSpeed
-            | S::BackgroundImage
+            S::BackgroundImage
             | S::BackgroundFit
             | S::BackgroundOpacity
             | S::NewTheme(_)

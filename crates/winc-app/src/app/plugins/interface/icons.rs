@@ -49,7 +49,7 @@ impl PartialEq for Icon {
 
 impl Icon {
     /// 原文和解析后图元的存储用量。
-    pub(crate) fn bytes(&self) -> usize {
+    pub(in crate::app::plugins) fn bytes(&self) -> usize {
         self.0.bytes
     }
 

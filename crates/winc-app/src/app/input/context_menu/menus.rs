@@ -1446,8 +1446,6 @@ pub enum MenuEntry {
     Alternate(MenuCommand, bool),
     /// 分隔线。
     Separator,
-    /// 分组标题（不可选中）。
-    Header(String),
     /// 子菜单，参数为标题和子项。
     Submenu(String, Vec<MenuEntry>),
     /// 顶部横排图标网格，每项为一条可用命令。
@@ -1484,7 +1482,7 @@ impl MenuEntry {
                             }
                         }
                     }
-                    MenuEntry::Separator | MenuEntry::Header(_) => {}
+                    MenuEntry::Separator => {}
                 }
             }
             None
@@ -1500,7 +1498,7 @@ impl MenuEntry {
             }
             MenuEntry::Submenu(_, items) => MenuEntry::offers(items, command),
             MenuEntry::Grid(commands) => commands.contains(&command),
-            MenuEntry::Separator | MenuEntry::Header(_) => false,
+            MenuEntry::Separator => false,
         })
     }
 }

@@ -70,13 +70,7 @@ impl NodeKind {
             | Self::Muted(s)
             | Self::Link { text: s, .. }
             | Self::Progress { text: s, .. } => s.capacity(),
-            Self::Code {
-                text,
-                language,
-                action,
-            } => {
-                text.capacity() + language.capacity() + action.as_ref().map_or(0, CodeAction::bytes)
-            }
+            Self::Code { text, language } => text.capacity() + language.capacity(),
             Self::Rich(rich) => rich.text.capacity(),
             Self::Tabs { titles, .. } => {
                 strings(titles) + (titles.capacity() - titles.len()) * size_of::<String>()

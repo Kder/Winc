@@ -21,7 +21,6 @@ impl App {
         (x, y): (f32, f32),
         mut dy: f32,
     ) {
-        let popover = self.hits.page_popover_at(x, y).map(|(rect, _)| rect);
         let (revision, view, ..) = self.page_hit_stamp(doc);
         let Some(page) = self.plugins.as_mut().and_then(|p| p.pages.get_mut(doc)) else {
             return;
@@ -34,11 +33,6 @@ impl App {
             if !bar.clip.contains(x, y) {
                 continue;
             }
-            if let Some(pop) = popover
-                && !pop.contains(bar.clip.x + 1.0, bar.clip.y + 1.0)
-            {
-                continue;
-            }
             let offset = page.view.offset(id, bar.max, bar.end);
             let next = (offset - dy).clamp(0.0, bar.max);
             if next != offset {
@@ -48,9 +42,6 @@ impl App {
                     return;
                 }
             }
-        }
-        if popover.is_some() {
-            return;
         }
         if let Some(bar) = self
             .preview

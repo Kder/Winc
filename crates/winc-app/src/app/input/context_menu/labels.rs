@@ -30,7 +30,7 @@ impl App {
                     Some(MenuTarget::PreviewProviders(_, options, _)) => {
                         MenuLabel::plain(options.get(i).map_or("", |(_, s)| s.as_str()))
                     }
-                    Some(MenuTarget::PageSelect(_, _, options, ..)) => {
+                    Some(MenuTarget::PageSelect(_, _, options, _)) => {
                         MenuLabel::plain(options.get(i).map_or("", String::as_str))
                     }
                     Some(MenuTarget::PluginNotes(menu)) => MenuLabel::plain(menu.title(i)),

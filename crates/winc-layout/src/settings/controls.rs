@@ -118,7 +118,6 @@ impl Setting {
             | Setting::MarkdownFont => SettingControl::Font,
             Setting::EditorSize
             | Setting::EditorLineHeight
-            | Setting::MouseWheelSpeed
             | Setting::EditorFontWeight
             | Setting::UiSize
             | Setting::FontWeight
