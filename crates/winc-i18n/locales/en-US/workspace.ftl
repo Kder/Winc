@@ -8,7 +8,7 @@ workspace-quoted-name = “{ $name }”
 
 ## File tree and sidebar
 
-workspace-tree-expand-limit = Too many folders. Only the first { $count } were expanded.
+workspace-tree-expand-limit = Too many files or folders. Only some folders were expanded.
 workspace-tree-folder-hidden = This folder isn’t shown in the file tree
 workspace-tree-invalid-name = Invalid name
 workspace-tree-name-taken = An item with this name already exists
@@ -25,12 +25,14 @@ workspace-tree-tool-new-folder = New folder
 workspace-tree-tool-refresh = Refresh
 workspace-reloaded-from-disk = Reloaded from disk
 workspace-tree-tool-collapse-all = Collapse all folders
+workspace-tree-tool-expand-all = Expand all folders
 workspace-tree-tool-locate = Reveal active file
 workspace-sidebar-files = Files
 workspace-sidebar-search = Search
 workspace-outline-title = Outline
 workspace-outline-show = Show Outline
 workspace-open-editors = Open Editors
+workspace-show-hidden-files = Show Hidden Files
 workspace-aux-move-bottom = Move to Terminal
 workspace-aux-move-right = Move to Right Panel
 workspace-aux-show-bottom = Show Terminal
@@ -160,6 +162,7 @@ workspace-search-empty = Type to find in files
 workspace-search-no-folder = Open a folder to search all of its files
 workspace-search-hint-select = Select
 workspace-search-hint-open = Open
+workspace-search-text-matches = Text search · { $summary }
 workspace-search-summary = { $total ->
         [one] { $total }{ $more } result
        *[other] { $total }{ $more } results
@@ -462,6 +465,7 @@ workspace-picker-recent-files = { $count ->
     }
 workspace-picker-recent-files-placeholder = Filter recent files…
 workspace-picker-no-folder = Enter a full path to open a file, or > for commands
+workspace-picker-watch-disabled = Directory watching is disabled. Enter a full path, or > for commands
 workspace-picker-indexing = Indexing files…
 workspace-restoring-tabs = Restoring tabs…
 workspace-picker-goto-line-column = Go to line { $line }, column { $column }
@@ -517,6 +521,10 @@ workspace-tip-git-refresh = Refresh
 workspace-tip-more-actions = More actions
 workspace-tip-more-buttons = More Buttons
 workspace-tip-file-details = { $size } · Modified { $time }
+workspace-tip-changed-files = { $count ->
+    [one] One changed file
+   *[other] { $count } changed files
+}
 workspace-tip-missed-notices = Missed notices
 workspace-tip-notices = Recent notices
 workspace-tip-show-as-tree = Show as Tree
@@ -586,6 +594,11 @@ workspace-status-vim-insert = INSERT
 workspace-status-vim-visual = VISUAL
 workspace-status-vim-visual-line = VISUAL LINE
 workspace-status-vim-visual-block = VISUAL BLOCK
+workspace-status-vim-select = SELECT
+workspace-status-vim-filter-select = select:
+workspace-status-vim-filter-split = split:
+workspace-status-vim-filter-keep = keep:
+workspace-status-vim-filter-remove = remove:
 workspace-status-vim-replace = REPLACE
 workspace-status-vim-recording = recording @{ $name }
 workspace-status-vim-confirm = replace with { $text }? (y/n/a/q/l)

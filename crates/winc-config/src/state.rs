@@ -8,20 +8,8 @@ use std::path::{Path, PathBuf};
 
 use crate::json::Json;
 
-/// 最近打开的目录的最大数量（个），全部列在「打开最近的项目」中。
-pub const MAX_RECENT: usize = 150;
-
-/// 最近打开的文件的最大数量（个），列在「打开最近的项目」的目录之后。
-pub const MAX_RECENT_FILES: usize = 50;
-
-/// 项目名菜单列出的最近目录数（个），与徽章颜色数相同：菜单中的目录颜色互不相同。
-pub const RECENT_IN_MENU: usize = BADGE_COLORS;
-
 /// 保存现场的目录数和退出时记下的其他窗口数的上限（个）。
 pub const MAX_SESSIONS: usize = 10;
-
-/// 项目徽章的颜色数量（种）。
-pub const BADGE_COLORS: usize = 10;
 
 /// 记住的提交信息的条数上限，与输入框的输入历史相同。
 pub const MAX_COMMIT_MESSAGES: usize = 50;
@@ -126,8 +114,8 @@ pub struct State {
     pub places: Vec<(PathBuf, FilePlace)>,
     /// 每个目录上次的现场，最近的在前，每个目录一条，最多 [`MAX_SESSIONS`] 条。
     pub sessions: Vec<Session>,
-    /// 没有打开目录的窗口中的标签，下次启动时恢复，现场的 `folder` 为空。退出时取自当前窗口，运行中
-    /// 窗口失去焦点时取自当前窗口，它打开了目录时取自最近用过的一个。
+    /// 没有打开目录的窗口中的标签与侧栏开关，下次启动时恢复，现场的 `folder` 为空。退出时取自当前
+    /// 窗口，运行中窗口失去焦点时取自当前窗口，它打开了目录时取自最近用过的一个。
     pub standalone: Option<Session>,
     /// 上次退出时记下的目录；没有可恢复的目录时为 `None`。
     pub last: Option<PathBuf>,
@@ -145,9 +133,12 @@ pub struct State {
     pub commit_sort: String,
     /// 提交视图是否在当前仓库的更改之后列出打开的目录中其他仓库的更改。
     ///
-    /// `None`（没有选过）时由提交视图的样式决定：勾选式列出，暂存区视图只显示当前仓库。所有
-    /// 窗口共用，下次启动沿用。
+    /// `None`（默认）列出全部仓库，暂存区布局只提交当前仓库；`Some(true)` 还一并提交其他仓库
+    /// 已暂存的更改；`Some(false)` 只列出当前仓库。所有窗口共用，下次启动沿用。
     pub commit_all_repositories: Option<bool>,
+    /// 提交视图列出多个仓库时是否一律按仓库列表的顺序排列，默认为否：没有更改的仓库收在末尾的一组
+    /// 里。所有窗口共用，下次启动沿用。
+    pub commit_ungrouped_repositories: bool,
     /// Git 日志左侧是否显示分支面板；`None`（没有选过）时显示。所有窗口共用，下次启动沿用。
     pub log_branches: Option<bool>,
     /// Git 日志是否显示提交详情栏，`None`（没有选过）时显示。所有窗口共用，下次启动沿用。
@@ -171,6 +162,12 @@ pub struct State {
     pub search_history: Vec<String>,
     /// 搜索结果面板上次拖拽停靠的一侧：`Some(true)` 为右侧，`Some(false)` 为底部，未拖动过时为 `None`。
     pub search_panel_right: Option<bool>,
+    /// 搜索是否区分大小写（上次用户选择，默认 `false`，跨重启保留）。
+    pub search_case_sensitive: bool,
+    /// 搜索是否全字匹配（上次用户选择，默认 `false`，跨重启保留）。
+    pub search_whole_word: bool,
+    /// 搜索是否使用正则表达式（上次用户选择，默认 `false`，跨重启保留）。
+    pub search_regex: bool,
     /// 提交前检查这次新增的内容里有没有 TODO、FIXME，有时先确认。所有窗口和仓库共用。
     pub commit_check_todo: bool,
     /// 提交前用格式化工具整理要提交的文件。所有窗口和仓库共用。
@@ -184,8 +181,14 @@ pub struct State {
     /// 各仓库收藏的 Git 分支：键为仓库根目录，值为 `(是否远程, 分支名)` 列表；所有窗口共用，
     /// 下次启动沿用。
     pub favorite_branches: BTreeMap<PathBuf, Vec<(bool, String)>>,
+    /// 各仓库在 Git 提交图中固定到最左侧的主干分支：键为仓库根目录，值为 `(是否远程, 分支名)`；
+    /// 所有窗口共用，下次启动沿用。
+    pub log_trunk_branches: BTreeMap<PathBuf, (bool, String)>,
     /// 各仓库的自定义本地变更列表与勾选式提交下的勾选状态；键为仓库根目录，仅保存在本机。
     pub changelists: BTreeMap<PathBuf, RepoChangelists>,
+    /// 文件树是否隐藏以 `.` 开头的隐藏文件与目录；默认显示（`false`），仅作用于文件树视图，
+    /// 不改变 `files.exclude`。所有窗口共用，下次启动沿用。
+    pub hide_hidden_files: bool,
     /// PDF 预览是否隐藏页面缩略图栏；默认显示。所有窗口共用，下次启动沿用。
     pub pdf_thumbnails_hidden: bool,
     /// 深色主题下 PDF 预览是否保持页面原色（白底原图，避免照片反色失真）；默认按深色主题重着色。
@@ -352,12 +355,14 @@ pub struct Session {
     pub encodings: Vec<(PathBuf, String)>,
     /// 窗口是否把全部标签设为只读。
     pub readonly_all: bool,
-    /// 侧栏是否收起；没有记录过的目录为 `false`，打开时显示文件树。
+    /// 侧栏是否收起。没有记录时，有目录的窗口默认展开，无目录的窗口默认收起。
     pub sidebar_hidden: bool,
     /// 左侧文件树下方的大纲是否展开；没有记录过的目录为 `false`。
     pub outline_open: bool,
     /// 文件树下方展开着的插件收缩栏。
     pub sections: Vec<SessionSection>,
+    /// 插件面板中展开着的页面，`None` 表示面板收起。
+    pub panel: Option<SessionSection>,
     /// 左侧文件树上方的「已打开的编辑器」面板是否显示；默认关闭。
     pub open_editors: bool,
     /// 开着这个目录的窗口关闭时的大小和位置；没有记录时用 [`State::window`]。
@@ -368,12 +373,44 @@ pub struct Session {
     pub repositories: SessionRepositories,
     /// 辅助栏；没有辅助标签时为 `None`。
     pub aux: Option<AuxSession>,
+    /// 侧栏全局搜索的文件筛选条件与选项；全为默认值时为 `None`。
+    pub search: Option<SearchSession>,
     /// `tabs` 中以插件的文件页面打开的标签。
     pub page_tabs: Vec<file_pages::PageTab>,
     /// 工作区外经 LSP 导航打开的文件及其借用的来源工作区根目录。
     pub lsp_origins: Vec<(PathBuf, PathBuf)>,
     /// 该目录中最近打开过的文件（含已关闭文件），按最近优先排列，供 `⌘E` / `⌘P` 跨重启使用。
     pub recent_files: Vec<PathBuf>,
+}
+
+/// 现场里侧栏全局搜索的文件筛选条件与选项。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SearchSession {
+    /// 「包含」文件筛选的文字。
+    pub include: String,
+    /// 「排除」文件筛选的文字。
+    pub exclude: String,
+    /// 在多根项目中从文件树查找时所选的根。
+    pub mask_root: Option<PathBuf>,
+    /// 是否暂不应用「包含」里的文件掩码。
+    pub mask_off: bool,
+    /// 是否也搜索被忽略的文件。
+    pub include_ignored: bool,
+    /// 是否只在打开的文件中搜索。
+    pub open_only: bool,
+    /// 「包含」「排除」筛选行是否展开。
+    pub details_open: bool,
+}
+
+impl SearchSession {
+    /// 所有筛选条件和选项是否都处于默认空状态。
+    pub fn is_empty(&self) -> bool {
+        self.include.is_empty()
+            && self.exclude.is_empty()
+            && !self.include_ignored
+            && !self.open_only
+            && !self.details_open
+    }
 }
 
 /// 现场里的终端面板：各标签的工作目录（按标签栏中的顺序）、正在看的标签、面板开着没有。
@@ -652,6 +689,10 @@ impl State {
             .unwrap_or_default()
             .to_owned();
         state.commit_all_repositories = root.get("commitAllRepositories").and_then(Json::as_bool);
+        state.commit_ungrouped_repositories = root
+            .get("commitUngroupedRepositories")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
         state.log_branches = root.get("logBranches").and_then(Json::as_bool);
         state.log_details = root.get("logDetails").and_then(Json::as_bool);
         state.log_files_tree = root.get("logFilesTree").and_then(Json::as_bool);
@@ -678,9 +719,17 @@ impl State {
             .map(str::to_owned)
             .collect();
         state.search_panel_right = root.get("searchPanelRight").and_then(Json::as_bool);
+        state.search_case_sensitive =
+            root.get("searchCaseSensitive").and_then(Json::as_bool) == Some(true);
+        state.search_whole_word = root.get("searchWholeWord").and_then(Json::as_bool) == Some(true);
+        state.search_regex = root.get("searchRegex").and_then(Json::as_bool) == Some(true);
         state.commit_check_todo = root.get("commitCheckTodo").and_then(Json::as_bool) == Some(true);
         state.commit_reformat = root.get("commitReformat").and_then(Json::as_bool) == Some(true);
         state.commit_fix = root.get("commitFix").and_then(Json::as_bool) == Some(true);
+        state.hide_hidden_files = root
+            .get("hideHiddenFiles")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
         state.pdf_thumbnails_hidden = root
             .get("pdfThumbnailsHidden")
             .and_then(Json::as_bool)
@@ -738,6 +787,7 @@ impl State {
             }
         }
         state.favorite_branches = favorite_branches(root.get("favoriteBranches"));
+        state.log_trunk_branches = log_trunk_branches(root.get("logTrunkBranches"));
         state.changelists = changelists::read_changelists(root.get("changelists"));
 
         // 旧格式只记单个 `session`，即上次退出时的目录。
@@ -811,8 +861,8 @@ impl State {
     ///
     /// `last` 没有值，`previewMode` 为空，`recentFiles`、`otherWindows`、`signOffRepos`、
     /// `toolChoices`、`approvedCommands`、`trustedRepos`、`vimMarks`、`vimCommands`、`vimSearches`
-    /// 为空，`commitTree`、`commitAllRepositories`、`pdfThumbnailsHidden`、
-    /// `stayOutsideApplications` 为假时省略对应的键。
+    /// 为空，`commitTree`、`commitAllRepositories`、`commitUngroupedRepositories`、
+    /// `pdfThumbnailsHidden`、`stayOutsideApplications` 为假时省略对应的键。
     pub fn to_json(&self) -> String {
         let path = |p: &PathBuf| Json::String(p.to_string_lossy().into_owned());
         let mut fields = vec![(
@@ -871,29 +921,20 @@ impl State {
                 Json::Array(self.sign_off_repos.iter().map(path).collect()),
             ));
         }
-        if !self.favorite_branches.is_empty() {
-            let repos: BTreeMap<String, Json> = (self.favorite_branches.iter())
-                .filter(|(_, items)| !items.is_empty())
-                .map(|(repo, items)| {
-                    let entries = items
-                        .iter()
-                        .map(|(remote, name)| {
-                            let prefix = if *remote { "remote:" } else { "local:" };
-                            Json::String(format!("{prefix}{name}"))
-                        })
-                        .collect();
-                    (repo.to_string_lossy().into_owned(), Json::Array(entries))
-                })
-                .collect();
-            if !repos.is_empty() {
-                fields.push(("favoriteBranches", Json::Object(repos)));
-            }
+        if let Some(json) = repositories::favorite_branches_json(&self.favorite_branches) {
+            fields.push(("favoriteBranches", json));
+        }
+        if let Some(json) = repositories::log_trunk_branches_json(&self.log_trunk_branches) {
+            fields.push(("logTrunkBranches", json));
         }
         if let Some(json) = changelists::changelists_json(&self.changelists) {
             fields.push(("changelists", json));
         }
         if let Some(all) = self.commit_all_repositories {
             fields.push(("commitAllRepositories", Json::Bool(all)));
+        }
+        if self.commit_ungrouped_repositories {
+            fields.push(("commitUngroupedRepositories", Json::Bool(true)));
         }
         if let Some(shown) = self.log_branches {
             fields.push(("logBranches", Json::Bool(shown)));
@@ -925,6 +966,15 @@ impl State {
         if let Some(right) = self.search_panel_right {
             fields.push(("searchPanelRight", Json::Bool(right)));
         }
+        if self.search_case_sensitive {
+            fields.push(("searchCaseSensitive", Json::Bool(true)));
+        }
+        if self.search_whole_word {
+            fields.push(("searchWholeWord", Json::Bool(true)));
+        }
+        if self.search_regex {
+            fields.push(("searchRegex", Json::Bool(true)));
+        }
         if self.commit_check_todo {
             fields.push(("commitCheckTodo", Json::Bool(true)));
         }
@@ -933,6 +983,9 @@ impl State {
         }
         if self.commit_fix {
             fields.push(("commitFix", Json::Bool(true)));
+        }
+        if self.hide_hidden_files {
+            fields.push(("hideHiddenFiles", Json::Bool(true)));
         }
         if self.pdf_thumbnails_hidden {
             fields.push(("pdfThumbnailsHidden", Json::Bool(true)));
@@ -1127,41 +1180,6 @@ impl State {
         (state, result)
     }
 
-    /// 记录打开了一个目录：移到最前面，超出 [`MAX_RECENT`] 的从末尾移除。
-    ///
-    /// 首次进入最近列表的目录会被分配一个徽章颜色。
-    pub fn remember(&mut self, folder: &Path) {
-        // 置顶的目录留在原处，其余的排在置顶的目录之后。
-        if !self.recent_pinned(folder) {
-            self.recent.retain(|p| p != folder);
-            self.recent
-                .insert(self.pinned_count(), folder.to_path_buf());
-        }
-        self.recent.truncate(MAX_RECENT);
-        self.prune_recent_details();
-        self.assign_badges();
-    }
-
-    /// 从最近列表中移除文件 `file`（文件已不存在，或用户选择移除）。
-    pub fn forget_file(&mut self, file: &Path) {
-        self.recent_files.retain(|p| p != file);
-        self.prune_recent_details();
-    }
-
-    /// 从最近列表中移除已经不存在的目录 `folder`。
-    ///
-    /// 同时丢弃该目录的现场；该目录是上次退出时的目录时，清空 `last`。其徽章颜色被释放，
-    /// 供之后的目录使用。
-    pub fn forget(&mut self, folder: &Path) {
-        self.recent.retain(|p| p != folder);
-        self.sessions.retain(|s| s.folder != folder);
-        if self.last.as_deref() == Some(folder) {
-            self.last = None;
-        }
-        self.prune_recent_details();
-        self.assign_badges();
-    }
-
     /// 返回用户为连接目标 `target` 指定的密钥文件；没有指定时返回 `None`。
     pub fn remote_key(&self, target: &str) -> Option<&str> {
         (self.remote_keys.iter())
@@ -1253,77 +1271,6 @@ impl State {
             .insert(0, (root.to_path_buf(), fingerprint));
         self.trusted_repos.truncate(MAX_TOOL_CHOICES);
     }
-
-    /// 返回目录 `folder` 的徽章颜色（值在 `0..BADGE_COLORS` 之内）；不在最近列表的前
-    /// [`BADGE_COLORS`] 个中时按名字计算一个。
-    pub fn badge_color(&self, folder: &Path) -> usize {
-        self.badges
-            .iter()
-            .find(|(p, _)| p == folder)
-            .map_or_else(|| preferred_color(folder), |&(_, color)| color)
-    }
-
-    /// 使最近列表前 [`BADGE_COLORS`] 个目录各有一个互不相同的颜色。
-    ///
-    /// 已有的颜色保持不变，新来的目录从按名字算出的颜色起向后取第一个未占用的颜色。
-    fn assign_badges(&mut self) {
-        // 先保留已有的颜色，再给新来的目录分配：新来的目录排在列表最前面，先分配会占用其他
-        // 目录已有的颜色。
-        let mut taken = [false; BADGE_COLORS];
-        let mut colors: Vec<Option<usize>> = self
-            .recent
-            .iter()
-            .take(BADGE_COLORS)
-            .map(|folder| {
-                let color = self
-                    .badges
-                    .iter()
-                    .find(|(p, _)| p == folder)
-                    .map(|&(_, color)| color)
-                    .filter(|&color| color < BADGE_COLORS && !taken[color])?;
-                taken[color] = true;
-                Some(color)
-            })
-            .collect();
-
-        for (folder, color) in self.recent.iter().zip(&mut colors) {
-            if color.is_none() {
-                let start = preferred_color(folder);
-                let free = (0..BADGE_COLORS)
-                    .map(|i| (start + i) % BADGE_COLORS)
-                    .find(|&c| !taken[c])
-                    .unwrap_or(start);
-                taken[free] = true;
-                *color = Some(free);
-            }
-        }
-
-        self.badges.retain(|(path, color)| {
-            *color < BADGE_COLORS
-                && !self.recent.contains(path)
-                && self.sessions.iter().any(|session| session.folder == *path)
-        });
-        self.badges.extend(
-            self.recent
-                .iter()
-                .cloned()
-                .zip(colors.into_iter().flatten()),
-        );
-    }
-}
-
-/// 返回按目录名计算的颜色：32 位 FNV-1a 哈希对 `BADGE_COLORS` 取余。
-///
-/// 选用 FNV-1a 是因为其结果在各平台、各版本间一致，标准库的哈希不保证这一点。
-fn preferred_color(folder: &Path) -> usize {
-    let name = folder.file_name().unwrap_or(folder.as_os_str());
-    let hash = name
-        .as_encoded_bytes()
-        .iter()
-        .fold(0x811c_9dc5_u32, |h, &b| {
-            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
-        });
-    hash as usize % BADGE_COLORS
 }
 
 /// 返回状态文件的路径；无法确定用户目录时返回 `None`。
@@ -1469,39 +1416,6 @@ fn settings_view_json(view: &SettingsView) -> Json {
     ])
 }
 
-/// 读取 `favoriteBranches`：每个仓库根目录对应一个字符串数组（`"local:<name>"` 或 `"remote:<name>"`）。
-fn favorite_branches(json: Option<&Json>) -> BTreeMap<PathBuf, Vec<(bool, String)>> {
-    let Some(Json::Object(repos)) = json else {
-        return BTreeMap::new();
-    };
-    repos
-        .iter()
-        .filter_map(|(repo, value)| {
-            let items = value.as_array()?;
-            let mut entries = Vec::new();
-            for item in items {
-                let Some(text) = item.as_str() else {
-                    continue;
-                };
-                let parsed = if let Some(name) = text.strip_prefix("remote:") {
-                    Some((true, name))
-                } else {
-                    text.strip_prefix("local:").map(|name| (false, name))
-                };
-                if let Some((remote, name)) = parsed
-                    && !name.is_empty()
-                {
-                    let key = (remote, name.to_owned());
-                    if !entries.contains(&key) {
-                        entries.push(key);
-                    }
-                }
-            }
-            (!repo.is_empty() && !entries.is_empty()).then(|| (PathBuf::from(repo), entries))
-        })
-        .collect()
-}
-
 /// 读取 `previewMode`：对象按种类取各自的方式，字符串用于全部种类。
 fn preview_modes(json: Option<&Json>) -> BTreeMap<String, String> {
     const KINDS: [&str; 5] = ["markdown", "svg", "table", "latex", "mermaid"];
@@ -1564,8 +1478,9 @@ use places::{read_file_places, write_file_places};
 pub use plugin_inputs::MAX_PLUGIN_INPUT_PROJECTS;
 pub use plugin_updates::PluginUpdate;
 pub use plugins::{ApprovalKey, PluginSource, RegistrySource, RegistryStatus};
+pub use recent::{BADGE_COLORS, MAX_RECENT, MAX_RECENT_FILES, RECENT_IN_MENU};
 pub use repositories::SessionRepositories;
-use repositories::repositories_json;
+use repositories::{favorite_branches, log_trunk_branches, repositories_json};
 pub use sections::SessionSection;
 use session::read_session;
 pub use sizes::PanelSizes;

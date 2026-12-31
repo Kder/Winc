@@ -172,6 +172,9 @@ while IFS=' ' read -r header length && IFS= read -r blank; do
             case "$body" in
                 *'"data":2'*)
                     case "$uri" in
+                        *lsp-save-command*)
+                            reply "{\"title\":\"Fix and run\",\"kind\":\"source.fixAll.fake\",\"edit\":{\"changes\":{\"$uri\":[{\"range\":{\"start\":{\"line\":1,\"character\":4},\"end\":{\"line\":1,\"character\":11}},\"newText\":\"eprint\"}]}},\"command\":{\"command\":\"sample.fix\",\"title\":\"Run\",\"arguments\":[\"cross\"]}}"
+                            ;;
                         *disabled.rs*)
                             reply "{\"title\":\"Fix all issues\",\"kind\":\"source.fixAll.fake\",\"disabled\":{\"reason\":\"No applicable fixes\"},\"edit\":{\"changes\":{\"$uri\":[{\"range\":{\"start\":{\"line\":1,\"character\":4},\"end\":{\"line\":1,\"character\":11}},\"newText\":\"eprint\"}]}}}"
                             ;;
@@ -185,6 +188,23 @@ while IFS=' ' read -r header length && IFS= read -r blank; do
             reply '{"title":"Replace name with a preferred form","command":{"command":"sample.fix","title":"Replace name with a preferred form"}}'
             ;;
         *'"method":"workspace/executeCommand"'*)
+            case "$uri" in
+                *lsp-save-command-busy*) continue ;;
+                *lsp-save-command*)
+                    edit='[{"range":{"start":{"line":0,"character":3},"end":{"line":0,"character":7}},"newText":"fixed"}]'
+                    case "$body" in
+                        *'"arguments":["cross"]'*)
+                            send "{\"jsonrpc\":\"2.0\",\"id\":\"cross\",\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":{\"changes\":{\"$uri\":$edit,\"${uri%/*}/a.txt\":$edit}}}}"
+                            ;;
+                        *)
+                            send "{\"jsonrpc\":\"2.0\",\"id\":\"stale\",\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":{\"documentChanges\":[{\"textDocument\":{\"uri\":\"$uri\",\"version\":999},\"edits\":$edit}]}}}"
+                            send "{\"jsonrpc\":\"2.0\",\"id\":\"valid\",\"method\":\"workspace/applyEdit\",\"params\":{\"edit\":{\"changes\":{\"$uri\":$edit}}}}"
+                            ;;
+                    esac
+                    reply null
+                    continue
+                    ;;
+            esac
             reply null
             case "$uri" in
                 *lsp-stale-edit*) sleep 0.5 ;;
@@ -333,6 +353,15 @@ fn starts(trace: &Path) -> usize {
     methods(trace).iter().filter(|m| *m == "initialize").count()
 }
 
+/// 服务器收到的请求或通知所指向的文档。
+fn document_uri(frame: &winc_config::Json) -> Option<&str> {
+    frame
+        .get("params")?
+        .get("textDocument")?
+        .get("uri")?
+        .as_str()
+}
+
 /// 最新的 `root` 服务器是否收到了 `file` 的打开通知，且尚未关闭它。
 fn opened_on(trace: &Path, root: &Path, file: &Path) -> bool {
     let Ok(frames) = std::fs::read_to_string(trace) else {
@@ -363,12 +392,7 @@ fn opened_on(trace: &Path, root: &Path, file: &Path) -> bool {
         } else if server == Some(pid) {
             if method == Some("shutdown") {
                 open = false;
-            } else if params
-                .and_then(|params| params.get("textDocument"))
-                .and_then(|doc| doc.get("uri"))
-                .and_then(winc_config::Json::as_str)
-                == Some(uri.as_str())
-            {
+            } else if document_uri(&frame) == Some(uri.as_str()) {
                 match method {
                     Some("textDocument/didOpen") => open = true,
                     Some("textDocument/didClose") => open = false,

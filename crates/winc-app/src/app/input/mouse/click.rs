@@ -10,6 +10,7 @@ impl App {
     ///
     /// 左键按在按钮上时先不执行，留到松开（见 [`App::release_button`]）。
     pub(in crate::app) fn on_mouse_down(&mut self, button: MouseButton) {
+        self.vim_commit_insert_prefix();
         // 按住修饰键点击不算单按修饰键。
         self.input.taps = Default::default();
         self.dismiss_tooltip();
@@ -166,6 +167,7 @@ impl App {
                     Scrollbar::Panel
                         | Scrollbar::Commit
                         | Scrollbar::Outline
+                        | Scrollbar::OpenEditors
                         | Scrollbar::CommitHistory
                         | Scrollbar::GitPanel
                         | Scrollbar::LogBranches,
@@ -283,6 +285,10 @@ impl App {
                 _ if !self.layout.picker.contains(x, y) => self.close_picker(),
                 _ => {}
             }
+            return;
+        }
+
+        if self.click_branch_suggestions(x, y, button == MouseButton::Left && !control_click) {
             return;
         }
 
@@ -430,7 +436,7 @@ impl App {
             && self.active_shows_text()
             && self.editor.active().is_some_and(|d| d.diff.is_none())
         {
-            self.start_column_drag(x, y);
+            self.select_columns((x, y), Some((x, y)));
             return;
         }
         // 差异里可编辑一侧的文字上同样框出一列。
@@ -642,6 +648,7 @@ impl App {
                 bar @ (Scrollbar::Panel
                 | Scrollbar::Commit
                 | Scrollbar::Outline
+                | Scrollbar::OpenEditors
                 | Scrollbar::CommitHistory
                 | Scrollbar::GitPanel
                 | Scrollbar::LogBranches
@@ -684,7 +691,7 @@ impl App {
                     start_width: self.panels.sidebar.width.clamp(least, most),
                 };
             }
-            Target::TreeTool(tool) => self.run_tree_tool(tool),
+            Target::TreeTool(tool) => self.run_tree_tool(self.tree_tool(tool)),
             Target::TreeMore => self.open_tree_tools_menu(),
             Target::ProjectName => self.open_project_menu(),
             Target::SidebarButton => self.toggle_sidebar(),
@@ -852,7 +859,7 @@ impl App {
             // 分支和标签单击筛选，分支双击签出。分组和目录每次按下都要切换折叠。
             Target::Log(target @ crate::app::git::log::LogTarget::BranchRow(i))
                 if matches!(
-                    self.log_branch_rows().get(i),
+                    self.log_branch_rows().get(i).and_then(|row| row.item()),
                     Some(BranchRow::Branch { .. } | BranchRow::Tag(_))
                 ) =>
             {
@@ -1094,6 +1101,13 @@ impl App {
                 let (start, size) = self.outline_drag_start(y);
                 self.pointer.drag = Drag::OutlineDivider { start, size };
             }
+            Target::OpenEditorsDivider if self.click_count(x, y) == 2 => {
+                self.reset_open_editors_height();
+            }
+            Target::OpenEditorsDivider => {
+                let (start, size) = self.open_editors_drag_start(y);
+                self.pointer.drag = Drag::OpenEditorsDivider { start, size };
+            }
             Target::SectionDivider(index) => {
                 let size = (self.panels.sections.placed.get(index)).map_or(0.0, |s| s.body().h);
                 self.pointer.drag = Drag::SectionDivider {
@@ -1159,6 +1173,13 @@ impl App {
     /// 点在查找条上：点按钮时焦点留在原来的输入框里；点在第二行时编辑替换文字。
     fn click_search(&mut self, x: f32, y: f32) {
         let parts = self.layout.search_parts();
+        // 替换行尚在展开、收起时，不能误触移动中的替换按钮。
+        if y >= parts.replace_field.y
+            && parts.replace_field.h > 0.0
+            && (!self.bars.find.replace_open || self.bars.find.replace_fx.moving())
+        {
+            return;
+        }
         match parts.button_at(x, y) {
             Some(button) => {
                 if !matches!(self.focus, Focus::Search | Focus::Replace) {
@@ -1167,10 +1188,12 @@ impl App {
                 self.press_search_button(button);
             }
             None => {
-                let focus = if parts.replace_field.h > 0.0 && y >= parts.replace_field.y {
+                let focus = if parts.replace_field.contains(x, y) {
                     Focus::Replace
-                } else {
+                } else if parts.field.contains(x, y) {
                     Focus::Search
+                } else {
+                    return;
                 };
                 self.set_focus(focus);
                 self.click_field(x, y);

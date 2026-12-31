@@ -18,7 +18,6 @@ impl Git {
     /// 某个文件占用了 `paths` 中路径的上级目录位置、且自身不在 `paths` 中时，以及 `git` 报错时返回
     /// 原因。
     pub fn discard_unstaged(&self, root: &Path, paths: &[PathBuf]) -> Result<(), String> {
-        keep_files_in_the_way(root, paths)?;
         self.restore_worktree(root, None, paths)
     }
 
@@ -27,7 +26,8 @@ impl Git {
     ///
     /// # Errors
     ///
-    /// `git` 报错时返回它的说明。
+    /// 未选中的文件或符号链接占用上级目录位置、或待恢复的文件位置已是目录时，恢复前返回错误。
+    /// 无法确认路径状态或 `git` 报错时返回原因。
     pub fn restore_from(&self, root: &Path, rev: &str, paths: &[PathBuf]) -> Result<(), String> {
         self.restore_worktree(root, Some(rev), paths)
     }
@@ -42,6 +42,7 @@ impl Git {
         if paths.is_empty() {
             return Ok(());
         }
+        check_restore_paths(root, paths, source.is_some())?;
         let source = source.map(|rev| format!("--source={rev}"));
         for batch in path_batches(root, paths) {
             let mut command = self.command(root);
@@ -70,7 +71,7 @@ impl Git {
         added: &[PathBuf],
     ) -> Result<(), String> {
         self.require_trust(root)?;
-        keep_files_in_the_way(root, paths)?;
+        check_restore_paths(root, paths, false)?;
         let cancel = Cancel::default();
         if !added.is_empty() {
             let sparse = self.sparse(root).then_some("--sparse");
@@ -431,6 +432,34 @@ impl Git {
         let mut command = self.command(root);
         command.args(["rev-parse", "--verify", "--quiet", "HEAD"]);
         self.run(&mut command, SHOW_TIMEOUT, cancel).is_ok()
+    }
+
+    /// 返回仓库当前的 `HEAD` 提交号（前提是相对路径 `relative` 已存在于 `HEAD` 提交树中）。
+    /// 未初始化提交或文件尚未提交到 `HEAD` 时返回 `Ok(None)`。
+    ///
+    /// # Errors
+    ///
+    /// `git ls-tree` 执行失败或被取消时返回错误说明。
+    pub fn head_oid_for_file(
+        &self,
+        root: &Path,
+        relative: &str,
+        cancel: &Cancel,
+    ) -> Result<Option<String>, String> {
+        let mut head = self.command(root);
+        head.args(["rev-parse", "--verify", "--quiet", "HEAD"]);
+        let Ok(stdout) = self.run(&mut head, SHOW_TIMEOUT, cancel) else {
+            return Ok(None);
+        };
+        let oid = String::from_utf8_lossy(&stdout).trim().to_owned();
+        if oid.is_empty() {
+            return Ok(None);
+        }
+        let mut tree = self.command(root);
+        tree.args(["--literal-pathspecs", "ls-tree", "--name-only", &oid, "--"]);
+        tree.arg(relative);
+        let listed = self.run(&mut tree, SHOW_TIMEOUT, cancel)?;
+        Ok((!listed.is_empty()).then_some(oid))
     }
 
     /// 读最近 `commits` 个提交：其他作者（`名字 <邮箱>`，按 `.mailmap` 归并，最近的在前，不重复，
@@ -810,26 +839,54 @@ impl Git {
 /// 确认仓库 `root` 中恢复 `paths` 不会删除清单以外的文件：某个上级目录位置上是文件或符号链接时，
 /// `git restore` 直接删除它，包括被忽略的文件。按磁盘内容判断，不依赖 `git status` 的列表。
 ///
-/// 逐项访问磁盘，应在后台线程调用。
-fn keep_files_in_the_way(root: &Path, paths: &[PathBuf]) -> Result<(), String> {
+/// 从日志恢复的是指定版本的文件（`files_only`），不能用它覆盖工作区中的目录及其内容。回滚则
+/// 可能包含子模块或整个目录的改动。合并查询路径和上级目录，远端按批查询。在后台线程调用。
+fn check_restore_paths(root: &Path, paths: &[PathBuf], files_only: bool) -> Result<(), String> {
     let restored: HashSet<&Path> = paths.iter().map(PathBuf::as_path).collect();
     let parents: HashSet<&Path> = (paths.iter())
         .flat_map(|path| path.ancestors().skip(1))
         .filter(|at| *at != root && at.starts_with(root) && !restored.contains(at))
         .collect();
-    let parents: Vec<&Path> = parents.into_iter().collect();
-    let found = winc_backend::fs::symlink_metadata_many(&parents);
-    let blocking = (parents.iter().zip(found))
+    let mut check: Vec<&Path> = parents.into_iter().collect();
+    let parent_count = check.len();
+    if files_only {
+        check.extend(paths.iter().map(PathBuf::as_path));
+    }
+    let found = winc_backend::fs::symlink_metadata_many(&check);
+    let blocking = check
+        .iter()
+        .zip(&found)
+        .take(parent_count)
         .filter(|(_, info)| info.as_ref().is_ok_and(|info| !info.is_dir()))
         .map(|(at, _)| *at)
         .min();
-    match blocking {
-        Some(at) => Err(winc_i18n::t!(
+    if let Some(at) = blocking {
+        return Err(winc_i18n::t!(
             "git-restore-occupied",
             name = crate::display_name(at)
-        )),
-        None => Ok(()),
+        ));
     }
+    if files_only {
+        for (at, info) in check.into_iter().zip(found) {
+            match info {
+                Ok(info) if info.is_dir() && restored.contains(at) => {
+                    return Err(winc_i18n::t!(
+                        "git-restore-directory",
+                        name = crate::display_name(at)
+                    ));
+                }
+                Err(e) if !winc_backend::fs::is_absent(&e) => {
+                    return Err(winc_i18n::t!(
+                        "git-read-file-failed",
+                        name = crate::display_name(at),
+                        error = e.to_string()
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 最近的提交里读出的作者和自己写的提交信息，见 [`Git::recent_history`]。
@@ -919,6 +976,15 @@ mod tests {
         );
         // 仅恢复到工作区，不自动暂存。
         assert!(run(&["diff", "--cached", "--name-only"]).is_empty());
+
+        // 原文件的位置已是目录，恢复文件不能连带删除目录中未跟踪的内容。
+        let folder = root.join("b.txt");
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let notes = folder.join("notes");
+        std::fs::write(&notes, "local only\n").unwrap();
+        assert!(git.restore_from(root, &first, &[folder]).is_err());
+        assert_eq!(std::fs::read_to_string(notes).unwrap(), "local only\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

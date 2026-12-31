@@ -119,7 +119,7 @@ impl App {
     /// 可用宽度为文本区宽度减去左侧留白和右侧滚动条宽度。
     /// 下限取自调参：窗口极窄时每个显示行仍能显示若干字符。
     fn wrap_cells(&self) -> usize {
-        let room = self.layout.text.w - self.text_pad() - SCROLLBAR_HIT;
+        let room = self.layout.text.w - self.text_pad() - self.layout.scrollbar_hit();
         ((room / self.metrics.cell).floor() as usize).max(10)
     }
 
@@ -241,6 +241,7 @@ impl App {
         );
         let active = self.editor.active().map(|d| d.id);
         let mut changed = false;
+        let mut reveal = None;
         let mut redraw = false;
         let mut next_jobs = Vec::new();
         for (id, result) in results {
@@ -250,6 +251,17 @@ impl App {
             let place = TopRow::of(doc);
             match doc.finish_wrap(result) {
                 winc_editor::FinishWrap::Live => {
+                    // 断行前只排了视口附近的文字，屏外匹配的显示行可能已改变。
+                    if let Some((hit, scroll)) =
+                        self.caches.wrap_match.take_if(|(hit, _)| hit.doc == id)
+                        && Some(id) == active
+                        && hit.current(doc)
+                        && doc.scroll_line == scroll
+                        && (hit.source == find::MatchSource::Find
+                            || self.panels.global.revealed_match() == Some(&hit))
+                    {
+                        reveal = Some(hit.range);
+                    }
                     place.restore(doc, true);
                     changed |= Some(id) == active;
                     redraw = true;
@@ -271,6 +283,9 @@ impl App {
             self.caches.sticky_cache.clear();
             self.motion.fold_motion = None;
             self.clamp_scroll();
+            if let Some(range) = reveal {
+                self.scroll_to_match(range);
+            }
         }
         if redraw {
             self.request_redraw();
@@ -397,12 +412,12 @@ impl App {
     }
 
     /// 返回编辑区内容的总高度（逻辑像素），供滚动条使用：可滚动的距离加一屏高度。
-    pub(in crate::app) fn content_height(&self) -> f32 {
-        editor_content_height(
-            self.row_count(),
+    pub(crate) fn content_height(&self) -> f32 {
+        scroll_content_height(
+            self.max_scroll_line(),
             self.scroll_track().h,
             self.fonts.line_height,
-        )
+        ) + self.find_scroll_room()
     }
 
     /// 返回编辑区竖直滚动条的轨道，供绘制和点击共用。
@@ -488,7 +503,7 @@ impl App {
     /// 返回编辑区水平滚动条的轨道：文字区，右端让出竖直滚动条。
     pub(crate) fn text_hscroll_track(&self) -> Rect {
         let t = self.layout.text;
-        Rect::new(t.x, t.y, (t.w - SCROLLBAR_HIT).max(0.0), t.h)
+        Rect::new(t.x, t.y, (t.w - self.layout.scrollbar_hit()).max(0.0), t.h)
     }
 
     /// 返回当前文档文字的最大横向滚动量（逻辑像素）；差异视图和自动换行时为 0。
@@ -625,6 +640,16 @@ impl App {
             Some(html) => self.clipboard.set_html(html, text, whole_line),
             None => self.clipboard.set_text(text, whole_line),
         };
+        self.finish_clipboard_write(written)
+    }
+
+    /// 同时把富文本 `html` 和纯文本回退 `text` 写入剪贴板（用于只读 Markdown 预览复制表格）。
+    pub(in crate::app) fn set_clipboard_rich_html(&mut self, text: String, html: String) -> bool {
+        let written = self.clipboard.set_rich_html(html, text);
+        self.finish_clipboard_write(written)
+    }
+
+    fn finish_clipboard_write(&mut self, written: bool) -> bool {
         if written {
             self.forget_remote_copy();
         } else {
@@ -670,6 +695,21 @@ impl App {
 
     /// 复制选区（`cut` 为 `true` 时剪切）；没有选区时操作光标所在的整行。
     pub(in crate::app) fn copy(&mut self, cut: bool) {
+        // 日志面板与编辑器可同时显示，优先按焦点复制详情选区或完整提交号。
+        if self.log_focused() {
+            if cut {
+                return;
+            }
+            match self.log_selected_text() {
+                Some(text) => {
+                    if self.try_copy_text(text) {
+                        self.flash(t!("editor-selection-copied"));
+                    }
+                }
+                None => self.press_log(crate::app::git::log::LogTarget::CopyOid),
+            }
+            return;
+        }
         // 三栏合并左右只读栏有选区时复制该选区（只读，剪切不修改）。
         if self.copy_merge_side() {
             return;
@@ -681,30 +721,20 @@ impl App {
             }
             return;
         }
-        // 日志标签：详情中有选中文字时复制选中的文字，否则复制选中提交的完整提交号，
-        // 效果同点击详情中的提交号。
-        if self.log_focused() {
-            if cut {
-                return;
-            }
-            match self.log_selected_text() {
-                Some(text) => {
-                    self.set_clipboard(text, false);
-                    self.flash(t!("editor-selection-copied"));
-                }
-                None => self.press_log(crate::app::git::log::LogTarget::CopyOid),
-            }
-            return;
-        }
         // 表格：复制选中的单元格（表格只读，剪切也只复制）。
         if self.table_focused() {
             self.copy_table();
             return;
         }
-        // 预览中只复制选中的文字（预览只读，剪切也只复制）。
+        // 预览中只复制选中的文字（预览只读，剪切也只复制）；若选区包含表格，同时写入富文本 HTML。
         if self.markdown_focused() {
             if let Some(text) = self.markdown_selected_text() {
-                self.set_clipboard(text, false);
+                match self.markdown_selected_table_html() {
+                    Some(html) => {
+                        self.set_clipboard_rich_html(text, html);
+                    }
+                    None => self.set_clipboard(text, false),
+                }
                 self.flash(t!("editor-selection-copied"));
             }
             return;
@@ -743,7 +773,12 @@ impl App {
             content.push_str(doc.line_ending.as_str());
         }
 
-        let html = self.build_copy_html(&[range], content.len());
+        let html = if self.markdown_live() {
+            winc_preview::markdown::to_html::markdown_source_table_html(&content)
+                .or_else(|| self.build_copy_html(&[range], content.len()))
+        } else {
+            self.build_copy_html(&[range], content.len())
+        };
         if self.set_clipboard_code(content, html, whole_line) && cut {
             self.run(if whole_line {
                 Command::DeleteLine
@@ -947,6 +982,10 @@ impl App {
             return;
         };
         let revision = doc.revision;
+        let keep_folds = matches!(command, Command::CopyLines { .. })
+            || doc
+                .history_transaction(&command)
+                .is_some_and(|t| matches!(t.kind, winc_core::EditKind::CopyLines { .. }));
         doc.execute_with_auto_pairs(command, page, tab_width, self.config.auto_pairs);
         // 编辑使进行中的文本拖动失效：马上结束，指针形状随之恢复（见 `end_stale_text_drag`）。
         if doc.revision != revision {
@@ -967,7 +1006,12 @@ impl App {
             }
         }
 
-        if !select_all {
+        if keep_folds
+            && let Some(doc) = self.editor.active()
+            && let Some(pos) = doc.folded_selection_caret(doc.selection)
+        {
+            self.reveal_position(Some(pos));
+        } else if !select_all {
             self.ensure_caret_visible();
         }
         self.reset_blink();
@@ -1003,24 +1047,19 @@ impl App {
 
     /// 把当前文档的选区设为从 `from` 到 `to`（字符偏移），并滚动到光标。
     pub(in crate::app) fn select(&mut self, from: usize, to: usize) {
-        if let Some(doc) = self.editor.active_mut() {
-            doc.selection = Selection::new(from, to);
-            doc.goal_cell = None;
-        }
-
+        self.place_selection(Selection::new(from, to));
         self.ensure_caret_visible();
-        self.reset_blink();
-        self.request_redraw();
     }
 
-    /// 选中跳转到的目标 `from..to`（搜索结果的匹配、定义处的名字）。
-    ///
-    /// Vim 模式中（插入模式除外）只把光标放在起点：选区会使 Vim 层进入可视模式，跳转之后应当
-    /// 停在原来的模式，与 Vim 中跳到匹配处相同。
-    pub(in crate::app) fn select_target(&mut self, from: usize, to: usize) {
-        let to = if self.vim_outside_insert() { from } else { to };
-        self.select(from, to);
-        self.reveal_in_preview(from);
+    /// 更新选区和光标。查找跳转按整段匹配定位，其他操作按光标定位。
+    pub(super) fn place_selection(&mut self, selection: Selection) {
+        self.vim_commit_insert_prefix();
+        if let Some(doc) = self.editor.active_mut() {
+            doc.selection = selection;
+            doc.goal_cell = None;
+        }
+        self.reset_blink();
+        self.request_redraw();
     }
 }
 

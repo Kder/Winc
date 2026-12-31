@@ -124,6 +124,7 @@ impl App {
     /// 直接退出前检查终端、插件进程、未备份文档和仍在编辑或保存的页面。
     pub(crate) fn asks_before_quit(&self) -> bool {
         self.config.confirm_close == Some(true)
+            || self.vim_insert_prefix_doc().is_some()
             || self.terminal_busy()
             || self.has_code_processes()
             || self.plugins.is_some() && (self.page_saving(false) || self.page_composing())
@@ -325,6 +326,11 @@ impl App {
     /// 退出、关闭目录窗口或切换目录时先备份未保存的内容，已备份的文档不再询问。只关闭标签且
     /// 开了 `editor.closeWithoutSaving` 时不询问，与在提示框中选择「不保存」相同。
     pub(in crate::app) fn request_close(&mut self, request: CloseRequest) {
+        if let CloseRequest::Tabs(_, ids) = &request {
+            self.vim_commit_insert_in(ids);
+        } else {
+            self.vim_commit_insert_prefix();
+        }
         if !self.close_dialog_pending() {
             self.closing.keep.clear();
         }
@@ -941,6 +947,7 @@ impl App {
         if self.close_dialog_pending() {
             return;
         }
+        self.vim_commit_insert_in(ids);
         let limits = self.pending_file_inputs(ids);
         if !limits.is_empty() {
             let ids: std::sync::Arc<[DocumentId]> = ids.into();
@@ -1076,7 +1083,7 @@ impl App {
                 self.drop_closed_backups();
                 self.close_folder_now();
                 if let Some(target) = disconnect {
-                    winc_backend::remote::disconnect(&target);
+                    self.disconnect_unused(&target);
                 }
             }
         }
@@ -1118,6 +1125,7 @@ impl App {
         self.leave_lsp();
         self.hits.plugin_page.clear();
         self.hits.page_images.clear();
+        self.hits.page_media.clear();
         self.hits.page_items.clear();
         self.hits.page_tables.clear();
         self.hide_window();
@@ -1212,9 +1220,26 @@ impl App {
                 self.remember_session();
             }
             self.relayout();
+            self.clamp_text_scroll();
             self.request_redraw();
         }
         taken
+    }
+
+    /// 最后一个显示该文档的标签被移除后，释放窗口持有的文档状态和后台任务。
+    fn forget_closed_document(&mut self, doc: &Document) {
+        self.forget_preview_tab(doc.id);
+        self.debug.forget_opened(doc.id);
+        if doc.terminal {
+            self.close_editor_terminal_session(doc.id);
+        }
+        self.http.responses.remove(&doc.id);
+        self.panels.global.result_editors.remove(&doc.id);
+        self.cancel_load(doc.id);
+        self.forget_git_document(doc.id, doc.path.as_deref());
+        self.forget_previews(doc.id);
+        self.forget_plugin_page(doc.id);
+        self.forget_document_find(doc.id);
     }
 
     /// 直接关闭标签 `id`，不询问、不播放关闭动画、不记入最近关闭的标签；用于替换预览标签。
@@ -1228,20 +1253,14 @@ impl App {
             self.vim_store_marks(id);
         }
         if let Some(doc) = self.editor.close(index) {
-            self.forget_preview_tab(doc.id);
+            self.forget_closed_document(&doc);
             self.lsp_documents_changed();
             self.watch_document_dirs();
-            self.http.responses.remove(&doc.id);
-            self.cancel_load(doc.id);
-            self.forget_git_document(doc.id, doc.path.as_deref());
-            self.forget_previews(doc.id);
-            self.forget_plugin_page(doc.id);
             self.refresh_closed(std::slice::from_ref(&doc));
         }
         if self.tabs.preview == Some(id) {
             self.tabs.preview = None;
         }
-        self.bars.search.current = None;
         self.check_waiting();
     }
 
@@ -1279,26 +1298,11 @@ impl App {
             _ => self.editor.close(index),
         };
         if let Some(doc) = &closed {
-            self.forget_preview_tab(doc.id);
-            self.debug.forget_opened(doc.id);
-            if doc.terminal {
-                self.close_editor_terminal_session(doc.id);
-            }
-            self.http.responses.remove(&doc.id);
-            self.panels.global.result_editors.remove(&doc.id);
-            self.cancel_load(doc.id);
-            self.forget_git_document(doc.id, doc.path.as_deref());
-            self.forget_previews(doc.id);
-            self.forget_plugin_page(doc.id);
+            self.forget_closed_document(doc);
         }
-        self.bars.search.current = None;
         self.check_waiting();
 
         if self.editor.documents.is_empty() {
-            // 最后一个标签关闭后，查找条和跳转条随之关闭。「只显示匹配的行」也必须关闭，
-            // 否则之后打开其他文件并查找下一个时，该文件会因残留的筛选状态而被隐藏一部分行。
-            self.bars.find.open = false;
-            self.bars.find.filter_lines = false;
             let goto_open = self.bars.goto_input.take().is_some();
 
             // 文件树中输入名字同样使用 `Focus::Prompt`；只有跳转条打开时，该焦点才属于跳转条。

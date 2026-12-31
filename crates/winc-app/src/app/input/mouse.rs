@@ -127,9 +127,15 @@ impl App {
             let (x, y) = self.pointer.mouse;
             match self.aux_drop_at(tab, x, y).filter(|_| moving) {
                 Some((drop, _)) => self.drop_aux_tab(tab, drop),
-                // 没有拖动：按在文件树下方大纲的标题行上是展开或收起。
+                // 没有拖动：按在文件树下方大纲或上方「已打开的编辑器」的标题行上是展开或收起。
                 None if !moving && tab == crate::app::AuxTab::Outline && !self.outline_docked() => {
                     self.toggle_outline_section();
+                }
+                None if !moving
+                    && tab == crate::app::AuxTab::OpenEditors
+                    && !self.open_editors_docked() =>
+                {
+                    self.press_open_editors(crate::app::OpenEditorTarget::Header);
                 }
                 None => {}
             }
@@ -143,7 +149,10 @@ impl App {
             self.cancel_markdown_block_drag();
         }
         let was_scrollbar = matches!(self.pointer.drag, Drag::Scrollbar { .. });
-        let was_diff_split = matches!(self.pointer.drag, Drag::DiffSplit { .. });
+        let was_split = matches!(
+            self.pointer.drag,
+            Drag::DiffSplit { .. } | Drag::CallDivider { .. }
+        );
         let was_divider = matches!(
             self.pointer.drag,
             Drag::Splitter { .. }
@@ -157,6 +166,7 @@ impl App {
                 | Drag::TerminalGroupSplit { .. }
                 | Drag::TerminalListEdge { .. }
                 | Drag::OutlineDivider { .. }
+                | Drag::OpenEditorsDivider { .. }
                 | Drag::SectionDivider { .. }
                 | Drag::CommitDrawerDivider { .. }
         );
@@ -174,18 +184,24 @@ impl App {
         self.end_stale_text_drag();
         let (text_drag, dropped) = (self.pointer.drag, self.text_drop());
         self.end_pointer_drag();
+        if button == MouseButton::Left
+            && let Drag::AltClick { origin, pos, shift } = text_drag
+        {
+            if shift {
+                self.select_columns(origin, None);
+            } else {
+                self.toggle_cursor(pos);
+            }
+        }
         if let Drag::MoveText { at, .. } = text_drag {
             self.release_text_drag(at, dropped);
         }
         // 拖动分隔条期间不重新断行（`sync_wrap`）；松开后重绘，重绘前的布局按最终宽度断行。
-        if was_divider {
+        // 松开分栏时去掉拖动高亮，松开表格选区时恢复完整文字卡片。
+        if was_divider || was_split || matches!(text_drag, Drag::Table { card: false, .. }) {
             self.request_redraw();
         }
-        // 松开连接带后重绘，去掉拖动时的强调色竖线。
-        if was_diff_split {
-            self.request_redraw();
-        }
-        if was_scrollbar || was_tab || was_block || was_diff_split {
+        if was_scrollbar || was_tab || was_block || was_split {
             self.refresh_pointer_hover();
         }
         self.update_cursor_icon();
@@ -201,7 +217,7 @@ impl App {
             || self.popup().is_some()
             || self.overlays.form_dialog.is_some()
             || self.settings.open
-            || (self.overlays.picker.open && self.layout.picker.contains(x, y))
+            || self.over_picker(x, y)
     }
 
     /// 处理窗口的滚轮事件：按住主修饰键时调整字号（见 [`Self::wheel_zoom`]），否则滚动。
@@ -227,7 +243,7 @@ impl App {
         }
         if let Some(i) = tip {
             if scrollable && (!continuous || self.scroll.wheel.on_tip) {
-                self.lsp_tip_wheel(i, delta);
+                self.lsp_tip_wheel(i, delta, continuous);
             }
             return;
         }
@@ -241,7 +257,9 @@ impl App {
         self.dismiss_hover_card();
         if self.git.log.refs_popover.is_some() && !covered {
             let dy = match delta {
-                MouseScrollDelta::LineDelta(_, lines) => lines * 3.0 * crate::app::PICKER_ROW,
+                MouseScrollDelta::LineDelta(_, lines) => {
+                    lines * 3.0 * crate::app::PICKER_ROW * self.wheel_sensitivity(continuous)
+                }
                 MouseScrollDelta::PixelDelta(p) => {
                     let scale =
                         (self.frame.renderer.as_ref()).map_or(1.0, |renderer| renderer.scale());
@@ -259,7 +277,7 @@ impl App {
         if search && !covered {
             let (dx, dy) = match delta {
                 MouseScrollDelta::LineDelta(cols, lines) => {
-                    let line = 3.0 * crate::app::PICKER_ROW;
+                    let line = 3.0 * crate::app::PICKER_ROW * self.wheel_sensitivity(continuous);
                     (cols * line, -lines * line)
                 }
                 MouseScrollDelta::PixelDelta(p) => {

@@ -19,6 +19,7 @@ mod load;
 pub(crate) mod menus;
 mod parts;
 mod picked;
+mod references;
 mod repository;
 mod select;
 pub(crate) use select::{LogChoice, LogChoices};
@@ -34,7 +35,7 @@ pub(in crate::app) use file_diff::{
 pub(crate) use frame::LogFrame;
 pub(crate) use tree::FILES_TITLE;
 
-pub(crate) use branches::{BRANCH_ROW, BranchRow, PanelFold, name_matches};
+pub(crate) use branches::{BRANCH_ROW, BranchRow, LogBranchRow, PanelFold, name_matches};
 pub(crate) use columns::{
     AUTHOR_PAD, AVATAR_W, LogColumn, SUBJECT_MIN, author_fit, log_author_width,
 };
@@ -83,7 +84,7 @@ const PREFETCH: usize = 100;
 ///
 /// 取自调参：更早的跳转极少再被回退到。
 const LOG_HISTORY: usize = 100;
-/// 显示「正在读取…」之前等待详情返回的时长。
+/// 显示读取提示之前等待日志或详情返回的时长（毫秒）。
 ///
 /// 取自调参：详情通常在数十毫秒内返回，等待该时长可避免提示出现后立即被结果替换而闪烁。
 const LOADING_DELAY: Duration = Duration::from_millis(300);
@@ -296,6 +297,12 @@ pub(crate) fn history_title(path: &Path) -> String {
 
 /// 后台返回的结果。
 enum Loaded {
+    /// 多仓库日志中未激活的仓库所提供的分支和标签。
+    RepositoryRefs {
+        root: PathBuf,
+        cancel: Cancel,
+        result: Result<references::RepositoryRefs, String>,
+    },
     /// 远端单文件按需查找所属 Git 仓库的结果。
     HistoryRoot {
         path: PathBuf,
@@ -304,7 +311,8 @@ enum Loaded {
     },
     Choices {
         cancel: Cancel,
-        result: Result<Vec<String>, String>,
+        items: Vec<LogChoice>,
+        error: Option<String>,
     },
     /// 「转到提交号、分支或标签」的解析结果：完整的提交号，以及它是否在不筛选的日志中。
     GoTo {
@@ -321,9 +329,13 @@ enum Loaded {
         generation: u64,
         result: Result<Vec<Commit>, String>,
         stream: Option<RepositoryLog>,
-        unmerged: Option<std::collections::HashSet<String>>,
-        /// 第一批提交（`skip == 0`）的实际耗时，用于判断是否提示建立 `commit-graph` 索引。
-        elapsed: Option<Duration>,
+    },
+    /// 首批提交交回后补上的分支合并标记和建立索引的建议。
+    LogMetadata {
+        doc: DocumentId,
+        generation: u64,
+        unmerged: Option<HashSet<String>>,
+        suggest_graph: bool,
     },
     /// 在后台为本地仓库建立 `commit-graph` 索引的结果。
     CommitGraph {
@@ -504,6 +516,8 @@ pub(crate) struct LogState {
     ///
     /// 只过滤分支面板里的树，不改提交列表的筛选条件；所有日志标签共用。
     pub branch_filter: TextField,
+    /// 当前分支搜索结果中手动收起的分组和目录。
+    filtered_branch_folders: HashSet<(bool, String)>,
     /// 打开文件差异的标签；依次查看多个文件时只占用一个标签。
     preview: Option<DocumentId>,
     /// 当前预览对应的提交及文件列表，独立于日志中后来选中的提交。
@@ -590,9 +604,11 @@ pub(crate) struct LogState {
     /// 标题栏各个筛选下拉的宽度过渡：换了筛选条件、文字变长变短时宽度缓动，旧文字淡出、新文字
     /// 淡入，与状态栏右侧各项相同。
     pub(crate) pills: crate::app::StatusMotion<LogPill>,
+    /// 多仓库分支面板的加载和折叠状态。
+    ref_trees: references::RefTrees,
     /// 分支面板各行的缓存（见 [`App::log_branch_rows`]）：引用版本号、搜索（`needle` 处理过）
     /// 与共享的排好各行，每帧零拷贝命中。
-    pub(super) branch_rows: std::cell::RefCell<branches::BranchRowsCache>,
+    branch_rows: std::cell::RefCell<Option<branches::BranchRowsCache>>,
     /// 分支面板打开、关闭的过渡：开始时露出的比例与时钟。
     pub(in crate::app) branches_motion: Option<(f32, crate::app::Clock)>,
     /// 提交详情栏打开、关闭的过渡：开始时露出的比例与时钟。
@@ -636,7 +652,7 @@ pub(crate) struct LogState {
     /// 读取期间由后台任务持有，返回后再放回此处；重新读取、读取完毕或关闭标签时移除，
     /// `git` 进程随之结束。
     streams: HashMap<DocumentId, (u64, RepositoryLog)>,
-    /// 各日志标签当前的 `git log`（读取中的或保留在 `streams` 中的）的取消句柄。
+    /// 各日志标签当前的 `git log` 与随后查询分支合并标记的 `git rev-list` 共用的取消句柄。
     ///
     /// 条件变了而后台仍在读取作废的一批时取消，不必等它读完这一批（按说明筛选时可能要走完整段
     /// 历史）才按新的条件读取。
@@ -709,6 +725,7 @@ impl Default for LogState {
             results: channel(),
             filter: TextField::default(),
             branch_filter: TextField::default(),
+            filtered_branch_folders: HashSet::new(),
             preview: None,
             tree: None,
             diff_request: 0,
@@ -746,6 +763,7 @@ impl Default for LogState {
             branch_fold: None,
             branches_motion: None,
             details_motion: None,
+            ref_trees: Default::default(),
             branch_rows: Default::default(),
             pills: Default::default(),
             waiting: None,
@@ -867,8 +885,10 @@ impl App {
                     .log_doc()
                     .and_then(|d| d.log.as_deref()?.selected_oid().map(str::to_owned));
                 if let Some(oid) = oid {
-                    self.flash(t!("git-log-copied-oid", commit = short(&oid)));
-                    self.set_clipboard(oid, false);
+                    let message = t!("git-log-copied-oid", commit = short(&oid));
+                    if self.try_copy_text(oid) {
+                        self.flash(message);
+                    }
                 }
             }
             LogTarget::CopyRef(i) => {
@@ -963,16 +983,13 @@ impl App {
                 }
             }
             LogTarget::BranchRow(i) => self.press_log_branch_row(i),
-            LogTarget::StarBranch(i) => {
-                if let Some(index) = self.log_branch_index(i) {
-                    self.toggle_favorite_branch(index);
-                }
-            }
+            LogTarget::StarBranch(i) => self.toggle_log_favorite(i),
             LogTarget::ClearFilters => {
                 self.git.log.filter.set_text("");
                 self.change_log_query(|q| {
                     q.text.clear();
                     q.branches.clear();
+                    q.repository_branches.clear();
                     q.branch_scope = BranchScope::All;
                     q.authors.clear();
                     q.pin = None;
@@ -1223,23 +1240,21 @@ impl App {
 
     /// 签出提交引用：本地或远程分支复用分支签出逻辑，当前分支不操作，标签先确认进入分离 `HEAD`。
     pub(in crate::app) fn checkout_ref(&mut self, reference: &Ref) {
-        let same = self.active_log_root() == self.git.root.as_deref();
         match reference {
             Ref::Head(_) | Ref::Detached => {}
+            _ if !self.follow_log_root() => {}
             Ref::Branch(name) | Ref::Remote(name) => {
                 let is_remote = matches!(reference, Ref::Remote(_));
-                if same
-                    && let Some(branch) = self
-                        .git
-                        .branches
-                        .iter()
-                        .find(|b| b.remote == is_remote && b.name == *name)
-                        .cloned()
+                if let Some(branch) = self
+                    .git
+                    .branches
+                    .iter()
+                    .find(|b| b.remote == is_remote && b.name == *name)
+                    .cloned()
                 {
                     self.run_branch_op(crate::app::git::branch::BranchOp::Checkout, branch);
                     return;
                 }
-                self.follow_log_root();
                 let target = name.clone();
                 self.git_operate(
                     t!("git-op-checkout", name = target.as_str()),
@@ -1247,7 +1262,6 @@ impl App {
                 );
             }
             Ref::Tag(name) => {
-                self.follow_log_root();
                 self.confirm_log(LogConfirmed::CheckoutTag(name.clone()));
             }
         }
